@@ -1,4 +1,7 @@
 import { describe, it, expect } from 'vitest';
+import Database from 'better-sqlite3';
+import { recalculateStaleScoresOp } from './sync.js';
+import { calculateOp } from '../src/lib/calc/overpower.js';
 
 // Replicate mapping objects for unit testing
 const KAMAITACHI_LAMP_MAP: Record<string, string> = {
@@ -131,6 +134,56 @@ describe('Sync Logic & Lamp Mappings', () => {
       const validScores = mockScores.filter(s => activeSongIds.has(s.songId));
       expect(validScores).toHaveLength(2);
       expect(validScores.map(s => s.songId)).toEqual([1, 50]);
+    });
+  });
+
+  describe('Stale OP Recalculation (Constant Drops)', () => {
+    function createTestDb() {
+      const testDb = new Database(':memory:');
+      testDb.exec(`
+        CREATE TABLE songs (id INTEGER PRIMARY KEY, title TEXT NOT NULL, version TEXT NOT NULL DEFAULT '');
+        CREATE TABLE charts (id INTEGER PRIMARY KEY, song_id INTEGER NOT NULL, difficulty TEXT NOT NULL, constant REAL NOT NULL, version TEXT NOT NULL DEFAULT '');
+        CREATE TABLE players (id INTEGER PRIMARY KEY, username TEXT NOT NULL);
+        CREATE TABLE scores (id INTEGER PRIMARY KEY, player_id INTEGER NOT NULL, chart_id INTEGER NOT NULL, score INTEGER NOT NULL, lamp TEXT NOT NULL, clear_lamp TEXT NOT NULL DEFAULT 'CLEAR', op INTEGER NOT NULL, time_achieved INTEGER NOT NULL DEFAULT 0);
+      `);
+      testDb.prepare(`INSERT INTO songs (id, title, version) VALUES (3005, 'Mate Song', 'Mate')`).run();
+      testDb.prepare(`INSERT INTO players (id, username) VALUES (1, 'testuser')`).run();
+      return testDb;
+    }
+
+    it('should recalculate scores.op when a chart constant decreases so OP% never exceeds 100%', () => {
+      const testDb = createTestDb();
+      // Chart was originally synced at 14.5, then lowered to 14.0
+      const oldOp = calculateOp(1010000, 14.5, 'AJC'); // 87500
+      testDb.prepare(`INSERT INTO charts (id, song_id, difficulty, constant, version) VALUES (10, 3005, 'MAS', 14.0, 'Mate')`).run();
+      testDb.prepare(`INSERT INTO scores (id, player_id, chart_id, score, lamp, op) VALUES (1, 1, 10, 1010000, 'AJC', ?)`).run(oldOp);
+
+      const updated = recalculateStaleScoresOp(testDb as any, [{ songId: 3005, difficulty: 'MAS' }]);
+      expect(updated).toBe(1);
+
+      const row = testDb.prepare(`SELECT op FROM scores WHERE id = 1`).get() as { op: number };
+      const expectedOp = calculateOp(1010000, 14.0, 'AJC'); // 85000
+      const maxOp = ((14.0 * 5000 + 15000) / 5) * 5;
+      expect(row.op).toBe(expectedOp);
+      expect((row.op / maxOp) * 100).toBe(100);
+      testDb.close();
+    });
+
+    it('should self-heal pre-existing scores whose OP exceeds current chart max OP', () => {
+      const testDb = createTestDb();
+      const staleOp = calculateOp(1009500, 15.0, 'AJ'); // 89000 (> maxOp of 14.0 = 85000)
+      testDb.prepare(`INSERT INTO charts (id, song_id, difficulty, constant, version) VALUES (11, 3005, 'MAS', 14.0, 'Mate')`).run();
+      testDb.prepare(`INSERT INTO scores (id, player_id, chart_id, score, lamp, op) VALUES (2, 1, 11, 1009500, 'AJ', ?)`).run(staleOp);
+
+      // No changedChartKeys passed — still detects and repairs stale over-100% score
+      const updated = recalculateStaleScoresOp(testDb as any, []);
+      expect(updated).toBe(1);
+
+      const row = testDb.prepare(`SELECT op FROM scores WHERE id = 2`).get() as { op: number };
+      const maxOp = ((14.0 * 5000 + 15000) / 5) * 5;
+      expect(row.op).toBe(calculateOp(1009500, 14.0, 'AJ'));
+      expect((row.op / maxOp) * 100).toBeLessThanOrEqual(100);
+      testDb.close();
     });
   });
 });

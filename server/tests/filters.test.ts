@@ -90,9 +90,20 @@ describe('getChartFilterConditions', () => {
 
   it('should contain all chronological versions in exact release order', () => {
     expect(CHRONOLOGICAL_VERSIONS[0]).toBe('CHUNITHM');
-    expect(CHRONOLOGICAL_VERSIONS[CHRONOLOGICAL_VERSIONS.length - 1]).toBe('MATE');
+    expect(CHRONOLOGICAL_VERSIONS[CHRONOLOGICAL_VERSIONS.length - 2]).toBe('Mate');
+    expect(CHRONOLOGICAL_VERSIONS[CHRONOLOGICAL_VERSIONS.length - 1]).toBe('Mate PLUS');
     expect(CHRONOLOGICAL_VERSIONS).toContain('PARADISE LOST');
     expect(CHRONOLOGICAL_VERSIONS).toContain('X-VERSE-X');
+  });
+
+  it('should match Mate version case-insensitively and include Mate charts', () => {
+    const { bindings: upperBindings } = getChartFilterConditions({ version: 'MATE' });
+    expect(upperBindings).toContain('Mate');
+    expect(upperBindings).not.toContain('Mate PLUS');
+
+    const { bindings: plusBindings } = getChartFilterConditions({ version: 'Mate PLUS' });
+    expect(plusBindings).toContain('Mate');
+    expect(plusBindings).toContain('Mate PLUS');
   });
 
   it('should verify AOMN_REMOVE_SONG_IDS is non-empty array', () => {

@@ -78,6 +78,8 @@ export async function syncSongs() {
 
   let songCount = 0;
   let chartCount = 0;
+  const changedChartKeys: { songId: number; difficulty: string }[] = [];
+  const getExistingChartConst = db.prepare(`SELECT constant FROM charts WHERE song_id = ? AND difficulty = ?`);
 
   const transaction = db.transaction((songs: any[]) => {
     const processedIds = new Set<number>();
@@ -99,6 +101,11 @@ export async function syncSongs() {
 
       for (const chart of song.charts) {
         if (chart.difficulty === 'WE') continue;
+
+        const existingChart = getExistingChartConst.get(song.id, chart.difficulty) as { constant: number } | undefined;
+        if (existingChart && existingChart.constant !== chart.const) {
+          changedChartKeys.push({ songId: song.id, difficulty: chart.difficulty });
+        }
 
         insertChart.run({
           song_id: song.id,
@@ -135,6 +142,11 @@ export async function syncSongs() {
         for (const chart of plSong.charts) {
           if (chart.difficulty === 'WE') continue;
 
+          const existingChart = getExistingChartConst.get(plSong.id, chart.difficulty) as { constant: number } | undefined;
+          if (existingChart && existingChart.constant !== chart.const) {
+            changedChartKeys.push({ songId: plSong.id, difficulty: chart.difficulty });
+          }
+
           insertChart.run({
             song_id: plSong.id,
             difficulty: chart.difficulty,
@@ -151,8 +163,68 @@ export async function syncSongs() {
   });
 
   transaction(data);
+  const recalculatedCount = recalculateStaleScoresOp(db, changedChartKeys);
+  if (recalculatedCount > 0) {
+    console.log(`Recalculated OP for ${recalculatedCount} score(s) after chart constant changes.`);
+    clearAllCaches();
+  }
   console.log(`Synced ${songCount} songs and ${chartCount} charts.`);
-  return { songCount, chartCount };
+  return { songCount, chartCount, recalculatedCount };
+}
+
+/**
+ * Recalculates stored `scores.op` for any charts whose constant changed during a song sync,
+ * and self-heals any existing scores whose stored OP exceeds the current chart's maximum possible OP.
+ */
+export function recalculateStaleScoresOp(
+  database: typeof db = db,
+  changedChartKeys: { songId: number; difficulty: string }[] = []
+): number {
+  const updateOp = database.prepare(`UPDATE scores SET op = ? WHERE id = ?`);
+  const getChartScores = database.prepare(`
+    SELECT s.id, s.score, s.lamp, s.op, c.constant
+    FROM scores s
+    JOIN charts c ON s.chart_id = c.id
+    WHERE c.song_id = ? AND c.difficulty = ?
+  `);
+  const getOverMaxScores = database.prepare(`
+    SELECT s.id, s.score, s.lamp, s.op, c.constant
+    FROM scores s
+    JOIN charts c ON s.chart_id = c.id
+    WHERE s.op > (((c.constant * 5000 + 15000) / 5) * 5)
+  `);
+
+  let updatedCount = 0;
+  const seenScoreIds = new Set<number>();
+
+  const runRecalc = database.transaction(() => {
+    for (const key of changedChartKeys) {
+      const rows = getChartScores.all(key.songId, key.difficulty) as { id: number; score: number; lamp: LampType; op: number; constant: number }[];
+      for (const row of rows) {
+        if (seenScoreIds.has(row.id)) continue;
+        seenScoreIds.add(row.id);
+        const newOp = calculateOp(row.score, row.constant, row.lamp);
+        if (newOp !== row.op) {
+          updateOp.run(newOp, row.id);
+          updatedCount++;
+        }
+      }
+    }
+
+    const overMaxRows = getOverMaxScores.all() as { id: number; score: number; lamp: LampType; op: number; constant: number }[];
+    for (const row of overMaxRows) {
+      if (seenScoreIds.has(row.id)) continue;
+      seenScoreIds.add(row.id);
+      const newOp = calculateOp(row.score, row.constant, row.lamp);
+      if (newOp !== row.op) {
+        updateOp.run(newOp, row.id);
+        updatedCount++;
+      }
+    }
+  });
+
+  runRecalc();
+  return updatedCount;
 }
 
 export async function syncPlayer(username: string, apiKey?: string) {
@@ -297,15 +369,17 @@ export async function syncPlayer(username: string, apiKey?: string) {
     (db.prepare('SELECT id FROM songs').all() as { id: number }[]).map(s => s.id)
   );
 
+  const getExistingScore = db.prepare(`SELECT score, lamp, clear_lamp, op, time_achieved FROM scores WHERE player_id = ? AND chart_id = ?`);
+
   const insertScore = db.prepare(`
     INSERT INTO scores (player_id, chart_id, score, lamp, clear_lamp, op, time_achieved)
     VALUES (@player_id, @chart_id, @score, @lamp, @clear_lamp, @op, @time_achieved)
     ON CONFLICT(player_id, chart_id) DO UPDATE SET
-      score = MAX(excluded.score, scores.score),
-      lamp = CASE WHEN excluded.op >= scores.op THEN excluded.lamp ELSE scores.lamp END,
-      clear_lamp = CASE WHEN excluded.op >= scores.op THEN excluded.clear_lamp ELSE scores.clear_lamp END,
-      op = MAX(excluded.op, scores.op),
-      time_achieved = CASE WHEN excluded.score > scores.score THEN excluded.time_achieved ELSE scores.time_achieved END
+      score = excluded.score,
+      lamp = excluded.lamp,
+      clear_lamp = excluded.clear_lamp,
+      op = excluded.op,
+      time_achieved = excluded.time_achieved
   `);
 
   const getChart = db.prepare(`SELECT id, constant FROM charts WHERE song_id = ? AND difficulty = ?`);
@@ -383,16 +457,26 @@ export async function syncPlayer(username: string, apiKey?: string) {
       const chart = getChart.get(score.songId, score.diff) as { id: number, constant: number } | undefined;
       if (!chart) continue; // Chart not found
 
-      const op = calculateOp(score.score, chart.constant, score.lamp);
+      const existing = getExistingScore.get(player.id, chart.id) as { score: number; lamp: LampType; clear_lamp: string; op: number; time_achieved: number } | undefined;
+
+      const bestScore = existing ? Math.max(score.score, existing.score) : score.score;
+      const incomingLampVal = LAMP_VALUES[score.lamp] ?? 0;
+      const existingLampVal = existing ? (LAMP_VALUES[existing.lamp] ?? 0) : -1;
+      const bestLamp = existing && existingLampVal > incomingLampVal ? existing.lamp : score.lamp;
+      const bestClearLamp = existing && existing.score > score.score && existingLampVal >= incomingLampVal ? existing.clear_lamp : score.clearLamp;
+      const bestTimeAchieved = existing && score.score <= existing.score ? existing.time_achieved : score.timeAchieved;
+
+      // Always recompute OP against the current chart constant so constant drops never leave stale OP > 100%
+      const op = calculateOp(bestScore, chart.constant, bestLamp);
 
       const result = insertScore.run({
         player_id: player.id,
         chart_id: chart.id,
-        score: score.score,
-        lamp: score.lamp,
-        clear_lamp: score.clearLamp,
+        score: bestScore,
+        lamp: bestLamp,
+        clear_lamp: bestClearLamp,
         op: op,
-        time_achieved: score.timeAchieved
+        time_achieved: bestTimeAchieved
       });
 
       if (result.changes > 0) scoreCount++;

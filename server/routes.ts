@@ -106,12 +106,12 @@ router.get('/leaderboard', (req, res) => {
     'CHUNITHM', 'CHUNITHM PLUS', 'AIR', 'AIR PLUS', 'STAR', 'STAR PLUS',
     'AMAZON', 'AMAZON PLUS', 'CRYSTAL', 'CRYSTAL PLUS', 'PARADISE', 'PARADISE LOST',
     'NEW', 'NEW PLUS', 'SUN', 'SUN PLUS', 'LUMINOUS', 'LUMINOUS PLUS',
-    'VERSE', 'X-VERSE', 'X-VERSE-X', 'MATE',
+    'VERSE', 'X-VERSE', 'X-VERSE-X', 'Mate', 'Mate PLUS',
   ];
 
   let versionFilter = '';
   const versionParams: any[] = [];
-  let selectedVersionIdx = VERSION_ORDER.indexOf(version as string);
+  let selectedVersionIdx = VERSION_ORDER.findIndex(v => v.toUpperCase() === String(version).toUpperCase());
   const plMaxIdx = VERSION_ORDER.indexOf('PARADISE LOST');
   const isPl = sUpper === 'PL_OFFLINE' || sUpper === 'PARADISE_LOST_OFFLINE' || sUpper === 'PARADISE';
 

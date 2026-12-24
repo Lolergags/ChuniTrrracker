@@ -28,7 +28,8 @@ export const CHRONOLOGICAL_VERSIONS = [
   'VERSE',
   'X-VERSE',
   'X-VERSE-X',
-  'MATE'
+  'Mate',
+  'Mate PLUS'
 ];
 
 export const AOMN_REMOVE_SONG_IDS = [
@@ -90,7 +91,7 @@ export function getChartFilterConditions(params: ChartFilterParams, songsAlias =
   // Version Filter (Cumulative)
   const plMaxIndex = CHRONOLOGICAL_VERSIONS.indexOf('PARADISE LOST');
   let targetIndex = params.version && params.version !== 'ALL' 
-    ? CHRONOLOGICAL_VERSIONS.indexOf(params.version) 
+    ? CHRONOLOGICAL_VERSIONS.findIndex(v => v.toUpperCase() === params.version!.toUpperCase())
     : (isPlOffline ? plMaxIndex : -1);
 
   if (isPlOffline && targetIndex !== -1 && targetIndex > plMaxIndex) {

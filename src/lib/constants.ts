@@ -1,6 +1,7 @@
 // Unified Chunithm version list in reverse chronological order
 export const ALL_VERSIONS = [
-  'MATE',
+  'Mate PLUS',
+  'Mate',
   'X-VERSE-X',
   'X-VERSE',
   'VERSE',
